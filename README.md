@@ -1,5 +1,7 @@
 # OptiGuard — Out-of-Tree LLVM IR Optimization & Profiling Pass
 
+[![OptiGuard CI](https://github.com/Sajal1coder/optiguard-llvm/actions/workflows/ci.yml/badge.svg)](https://github.com/Sajal1coder/optiguard-llvm/actions/workflows/ci.yml)
+
 OptiGuard is an out-of-tree **C++20 LLVM New Pass Manager (NPM)** plugin (`libOptiGuard.so`) paired with a minimal C profiling runtime (`liboptiguard_rt.a`). It targets LLVM 18+ / 19+ and builds cleanly with `-Wall -Wextra -Werror`.
 
 ## Passes
@@ -13,6 +15,7 @@ OptiGuard is an out-of-tree **C++20 LLVM New Pass Manager (NPM)** plugin (`libOp
 
 ```text
 optiguard-llvm/
+├── .github/workflows/ci.yml      # GitHub Actions CI (ubuntu-24.04 + LLVM 18)
 ├── CMakeLists.txt                # Out-of-tree plugin, runtime, and lit target
 ├── include/
 │   ├── RedundantGuardElim.h      # FunctionPass header (PassInfoMixin)
@@ -159,12 +162,39 @@ From `test/loop_bounds.ll` (`@loop_transitive_bounds`), where `%pre` establishes
 -  ret i64 -1
 ```
 
-## Benchmark Table (`perf stat`)
+## Benchmark Results
 
-Measured in Ubuntu 24.04 (LLVM 18.1.3) via `python3 benchmarks/run_benchmarks.py --iters 20000` (`checksum=10731520000` verified identical across all configurations). Run on a bare-metal Linux host with `perf` installed to populate hardware counter columns:
+Measured in Ubuntu 24.04 (LLVM 18.1.3) via:
 
-| Configuration | Instructions | Branches | Branch Misses | Wall Time | Compile Time |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| `-O2` | N/A | N/A | N/A | 10.79 ms | 99.9 ms |
-| `-O3` | N/A | N/A | N/A | 10.48 ms | 70.2 ms |
-| `-O2 + OptiGuard` | N/A | N/A | N/A | 10.87 ms | 73.9 ms |
+```bash
+python3 benchmarks/run_benchmarks.py --iters 1500000 --stage1-iters 120000 --prof-iters 5000 --runs 3 --compile-runs 5
+```
+
+- Verified identical Stage 1 checksum (`n=4096, iters=120000`): `checksum=64389120000`
+- Verified identical Stage 2 checksum (`n=4096, iters=1500000`): `checksum=804864000000`
+- Because Linux `perf` hardware counters are unavailable inside Docker Desktop, dynamic counts below are measured directly with OptiGuard's own `optiguard-prof` runtime (`OPTIGUARD_FORMAT=json`). On bare-metal Linux with `perf`, `run_benchmarks.py` also appends a hardware-counter table automatically.
+
+### Table 1: Redundant Guard Elimination (`mem2reg` baseline vs `optiguard-dce`)
+
+Dynamic basic-block and conditional-branch counts were collected at `n=4096, iters=5000` via `optiguard-prof`; wall times were measured at `n=4096, iters=120000` (median of 3 runs, `-O0` codegen so LLVM does not mask the guard-elimination delta).
+
+| Pipeline | Static Instrs | Static `icmp` | Static `br i1` | Basic Blocks | Dynamic BB Execs | Dynamic Cond-Br Execs | Wall Time (`-O0` codegen) | Pass Time |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `mem2reg` | 103 | 14 | 14 | 41 | 122,905,001 | 81,930,001 | 628.02 ms | 10.1 ms |
+| `mem2reg,optiguard-dce` | 97 (-5.83%) | 12 (-14.29%) | 12 (-14.29%) | 39 (-4.88%) | 122,905,001 (+0.00%) | 40,970,001 (-49.99%) | 559.63 ms (-10.89%) | 15.0 ms |
+| `mem2reg,simplifycfg` | 89 | 14 | 11 | 26 | 102,423,195 | 81,934,099 | 556.52 ms | 10.3 ms |
+| `mem2reg,optiguard-dce,simplifycfg` | 81 (-8.99%) | 12 (-14.29%) | 9 (-18.18%) | 22 (-15.38%) | 61,463,197 (-39.99%) | 40,974,100 (-49.99%) | 446.78 ms (-19.72%) | 16.4 ms |
+
+**Key takeaway:** On `array_bounds_bench.c`, `optiguard-dce` eliminates both the redundant inner `data == NULL` check and the transitive `i >= cap` bounds check, cutting **40,960,000 dynamic conditional branch executions (-49.99%)**, **40,959,998 dynamic basic-block executions (-39.99% with `simplifycfg`)**, and **19.72% wall time** (`556.52 ms` → `446.78 ms`).
+
+### Table 2: Production Pipeline (`-O2` vs `-O2 + OptiGuard` vs `-O3`)
+
+Measured at `n=4096, iters=1500000` (median of 3 runtime runs / 5 compile runs).
+
+| Configuration | Static Instrs | Static `icmp` | Static `br i1` | Wall Time | vs `-O2` | Compile Time | vs `-O2` |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `-O2` | 97 | 13 | 11 | 711.61 ms | +0.00% | 60.7 ms | +0.00% |
+| `-O2 + OptiGuard` | 97 | 13 | 11 | 724.50 ms | +1.81% | 68.9 ms | +13.57% |
+| `-O3` | 97 | 13 | 10 | 700.34 ms | -1.58% | 59.4 ms | -2.16% |
+
+**Zero runtime regression confirmed:** `diff -u` of the emitted LLVM IR from `clang -O2` and `clang -O2 -fpass-plugin=./build/libOptiGuard.so` is empty (**byte-for-byte identical IR** and identical checksum `checksum=804864000000`). The small wall-time spread across 3 runs inside Docker is container CPU scheduling noise; compile time adds only `+8.2 ms` to load the plugin and run the analysis over the module.
