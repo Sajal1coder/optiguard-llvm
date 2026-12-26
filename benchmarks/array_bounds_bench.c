@@ -4,12 +4,13 @@
 
 #define ARRAY_CAPACITY 4096
 
-static __attribute__((noinline)) void bounds_trap(size_t idx, size_t cap) {
+static __attribute__((noinline, noreturn)) void bounds_trap(size_t idx,
+                                                            size_t cap) {
   fprintf(stderr, "bounds check failed: idx=%zu cap=%zu\n", idx, cap);
   abort();
 }
 
-static __attribute__((noinline)) void null_trap(void) {
+static __attribute__((noinline, noreturn)) void null_trap(void) {
   fprintf(stderr, "unexpected null pointer\n");
   abort();
 }
