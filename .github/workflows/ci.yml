@@ -1,0 +1,67 @@
+name: OptiGuard CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install LLVM 18, CMake, Ninja, and lit
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            llvm-18 \
+            llvm-18-dev \
+            llvm-18-tools \
+            clang-18 \
+            libc6-dev \
+            libstdc++-13-dev \
+            cmake \
+            ninja-build \
+            python3 \
+            python3-pip \
+            zlib1g-dev \
+            libzstd-dev
+          python3 -m pip install --no-cache-dir --break-system-packages lit
+          sudo ln -sf /usr/bin/clang-18 /usr/bin/clang
+          sudo ln -sf /usr/bin/clang++-18 /usr/bin/clang++
+          sudo ln -sf /usr/bin/opt-18 /usr/bin/opt
+          sudo ln -sf /usr/bin/llvm-config-18 /usr/bin/llvm-config
+          sudo ln -sf /usr/lib/llvm-18/bin/FileCheck /usr/bin/FileCheck
+
+      - name: Configure with CMake + Ninja
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_C_COMPILER=clang-18 \
+            -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DLLVM_DIR=/usr/lib/llvm-18/cmake
+
+      - name: Build OptiGuard plugin and runtime (-Wall -Wextra -Werror)
+        run: cmake --build build
+
+      - name: Run llvm-lit + FileCheck regression suite
+        run: cmake --build build --target check-optiguard
+
+      - name: Verify IR soundness on all test modules
+        run: |
+          for f in test/*.ll; do
+            opt-18 -load-pass-plugin=./build/libOptiGuard.so \
+              -passes="optiguard-dce,verify" -disable-output "$f"
+          done
+
+      - name: Verify profiler end-to-end and benchmark harness
+        run: |
+          python3 benchmarks/run_benchmarks.py \
+            --clang clang-18 \
+            --opt opt-18 \
+            --iters 50000 \
+            --prof-iters 1000 \
+            --runs 2
